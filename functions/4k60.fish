@@ -25,7 +25,16 @@ function 4k60 --description "Transcode Sony 4k60 video to 10-bit AV1 while prese
       -map_metadata 0 -movflags use_metadata_tags+write_colr \
       -color_primaries bt709 -color_trc bt709 -colorspace bt709 \
       "$output_video"
+    # Copy track #3 (Sony rtmd timed gyro/telemetry stream) skipped by ffmpeg;
+    # -keep-utc avoids overwriting track/media timestamps.
+    # Docs: https://wiki.gpac.io/MP4Box/mp4box-import-options/
     and MP4Box -keep-utc -add "$file#3" "$output_video"
+    # Copy Sony's file-level `nrtm` `meta` box (NonRealTimeMeta XML + `idat` "Lens profile" / LPIF).
+    # MP4Box -add skips file-level meta boxes, and -add-item writes items to `mdat` (infe v2)
+    # instead of `idat` (infe v0), causing Gyroflow/telemetry-parser to drop lens breathing
+    # (or reject the file altogether if `nrtm` is missing).
+    # Docs: https://docs.gyroflow.xyz/app/getting-started/supported-cameras/sony
+    #       https://github.com/AdrianEddy/telemetry-parser
     and python3 -c '
 import os, struct, sys
 
@@ -36,6 +45,7 @@ def iter_top_boxes(f):
     while f.tell() + 8 <= end:
         start = f.tell()
         size, btype = struct.unpack(">I4s", f.read(8))
+        # ISOBMFF (ISO/IEC 14496-12): size == 1 uses a 64-bit largesize; size == 0 runs to EOF.
         if size == 1:
             size = struct.unpack(">Q", f.read(8))[0]
         elif size == 0:
@@ -56,6 +66,8 @@ with open(src, "rb") as f:
                 nrtm_meta = data
                 break
 
+# Safe to append at EOF: `nrtm` stores its item in an internal `idat` box (base_offset=0),
+# so it has no external file offsets and preserves existing moov/mdat offsets.
 if nrtm_meta is not None:
     with open(dst, "r+b") as f:
         has_nrtm = False
