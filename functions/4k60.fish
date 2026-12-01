@@ -13,6 +13,10 @@ function 4k60 --description "Transcode Sony 4k60 video to 10-bit AV1 while prese
         set -f output_video (path change-extension .av1.mp4 -- "$file")
     end
 
+    if not set -q _SONY_PREFLIGHT_DONE
+        sony_preflight --quiet; or return $status
+    end
+
     if not test -f "$file"
         echo "Error: input file not found: $file" >&2
         return 1
@@ -50,21 +54,12 @@ function 4k60 --description "Transcode Sony 4k60 video to 10-bit AV1 while prese
     python3 "$sony_mp4" copy-nrtm "$file" "$output_video"
     or return $status
 
-    # Optional quick Gyroflow check (~0.2s) if gyroflow CLI is available.
-    set -l gyroflow_bin ""
-    if set -q GYROFLOW_BIN; and test -x "$GYROFLOW_BIN"
-        set gyroflow_bin "$GYROFLOW_BIN"
-    else if command -q gyroflow
-        set gyroflow_bin (command -s gyroflow)
-    else if test -x "$HOME/Desktop/Gyroflow/gyroflow"
-        set gyroflow_bin "$HOME/Desktop/Gyroflow/gyroflow"
-    end
-
+    # Optional quick Gyroflow check (~0.2s) using the binary resolved by sony_preflight.
     set -l gf_json ""
     set -l gf_status "skipped"
-    if test -n "$gyroflow_bin"
+    if test -n "$_sony_gyroflow_bin"
         set gf_json (mktemp --suffix=.json)
-        if "$gyroflow_bin" --export-metadata "3:$gf_json" "$output_video" >/dev/null 2>&1
+        if "$_sony_gyroflow_bin" --export-metadata "3:$gf_json" "$output_video" >/dev/null 2>&1
             set gf_status "ok"
         else
             set gf_status "error"

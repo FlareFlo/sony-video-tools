@@ -48,3 +48,11 @@ Runs any single-file preset sequentially over multiple clips into an output dire
 ```fish
 sony_batch 4k60 ./archive samples/*.MP4
 ```
+
+### `sony_preflight`
+
+Checks that `ffmpeg` (with `libsvtav1`), `ffprobe`, `MP4Box`, `python3`, and optional `gyroflow` are installed and ready.
+
+```fish
+sony_preflight
+```

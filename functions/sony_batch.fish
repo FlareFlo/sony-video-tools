@@ -13,6 +13,9 @@ function sony_batch --description "Batch-run a single-file transcode preset sequ
         return 1
     end
 
+    sony_preflight --quiet; or return $status
+    set -lx _SONY_PREFLIGHT_DONE 1
+
     mkdir -p -- "$out_dir"; or return 1
 
     set -l ok_count 0
