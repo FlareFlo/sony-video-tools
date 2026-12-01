@@ -1,1 +1,42 @@
 # sony-video-tools
+
+Fish helper functions for Sony camera video processing.
+
+## Dependencies
+
+- `fish`
+- `ffmpeg` (with `libsvtav1`)
+- `MP4Box` (`gpac`)
+- `python3`
+
+## Setup (Fish)
+
+Register the repository's `functions/` directory in your fish `conf.d` so new and edited functions are autoloaded automatically:
+
+```fish
+./install.fish
+```
+
+To remove it later:
+
+```fish
+./install.fish --uninstall
+```
+
+Alternatively, install via [Fisher](https://github.com/jorgebucaran/fisher):
+
+```fish
+fisher install /path/to/sony-video-tools
+```
+
+## Functions
+
+### `4k60`
+
+Transcodes a Sony 4k60 video to 10-bit AV1 (`libsvtav1`) while copying audio and using `MP4Box` to copy track `#3` (`rtmd` gyro/timed metadata) into the output MP4. Defaults to `<input-stem>.av1.mp4` if no output path is given.
+
+```fish
+4k60 samples/C0223.MP4
+# or specify an output path:
+4k60 samples/C0223.MP4 output_av1.mp4
+```
