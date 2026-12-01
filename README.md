@@ -33,7 +33,7 @@ fisher install /path/to/sony-video-tools
 
 ### `4k60`
 
-Transcodes a Sony 4k60 video to 10-bit AV1 (`libsvtav1`) while copying audio and using `MP4Box` to copy track `#3` (`rtmd` gyro/timed metadata) into the output MP4. Defaults to `<input-stem>.av1.mp4` if no output path is given.
+Transcodes a Sony 4k60 video to 10-bit AV1 (`libsvtav1`) while keeping PCM audio, using `MP4Box` to copy the `rtmd` track, preserving the `nrtm` `meta` box, and running fast post-transcode sanity checks (with optional `gyroflow` CLI verification via `PATH`, `~/Desktop/Gyroflow/gyroflow`, or `$GYROFLOW_BIN`). Defaults to `<input-stem>.av1.mp4` if no output path is given.
 
 ```fish
 4k60 samples/C0223.MP4
