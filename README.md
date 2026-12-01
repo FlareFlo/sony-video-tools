@@ -40,3 +40,11 @@ Transcodes a Sony 4k60 video to 10-bit AV1 (`libsvtav1`) while keeping PCM audio
 # or specify an output path:
 4k60 samples/C0223.MP4 output_av1.mp4
 ```
+
+### `sony_batch`
+
+Runs any single-file preset sequentially over multiple clips into an output directory, skipping existing outputs (resumable) and writing via `.tmp.*.mp4` so interrupted/rejected encodes don't leave broken files.
+
+```fish
+sony_batch 4k60 ./archive samples/*.MP4
+```
