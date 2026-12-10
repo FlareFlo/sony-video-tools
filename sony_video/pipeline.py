@@ -43,12 +43,22 @@ class BatchProgress:
     completed_frames: int
     total_frames: int
     start_time: float
+    completed_src_bytes: int = 0
+    completed_dst_bytes: int = 0
+    total_src_bytes: int = 0
 
 
 PRESETS: dict[str, TranscodePreset] = {
     "4k60": TranscodePreset(name="4k60", crf=24, svt_preset=4),
     "4k120": TranscodePreset(name="4k120", crf=34, svt_preset=4),
 }
+
+
+def format_bytes(num_bytes: float) -> str:
+    """Format byte counts in decimal MB or GB."""
+    if abs(num_bytes) >= 1e9:
+        return f"{num_bytes / 1e9:.2f} GB"
+    return f"{num_bytes / 1e6:.1f} MB"
 
 
 def format_duration(seconds: float | None) -> str:
@@ -90,9 +100,18 @@ def format_progress_line(
             if (batch.total_frames > batch_done and batch_fps > 0)
             else None
         )
+        savings_part = ""
+        if batch.completed_src_bytes > 0 and batch.completed_dst_bytes > 0:
+            saved_bytes = batch.completed_src_bytes - batch.completed_dst_bytes
+            ratio = saved_bytes / batch.completed_src_bytes
+            est_total = batch.total_src_bytes * ratio
+            savings_part = (
+                f" | saved {format_bytes(saved_bytes)} "
+                f"(~{format_bytes(est_total)} est, {ratio * 100.0:.1f}%)"
+            )
         return (
             f"[{batch.file_index}/{batch.file_total} | {batch_pct:5.1f}% total | "
-            f"ETA {format_duration(batch_eta)}] "
+            f"ETA {format_duration(batch_eta)}{savings_part}] "
             f"{filename}: {file_pct:5.1f}% ({frames_str} @ {fps_str}, file ETA {format_duration(file_eta)})"
         )
 
@@ -511,6 +530,7 @@ def batch_transcode(
 
     # Pre-scan pending clips so total batch % and ETA reflect all queued frames.
     pending_frames: dict[str, int] = {}
+    pending_bytes: dict[str, int] = {}
     for src in files:
         src_path = Path(src)
         if not src_path.is_file():
@@ -518,6 +538,7 @@ def batch_transcode(
         out_path = _resolve_batch_output(src_path, out_dir_path, preset_name)
         if out_path.is_file():
             continue
+        pending_bytes[src] = src_path.stat().st_size
         try:
             pending_frames[src] = video_frame_count(probe_media(src))
         except Exception:
@@ -529,6 +550,7 @@ def batch_transcode(
         completed_frames=0,
         total_frames=sum(pending_frames.values()),
         start_time=time.monotonic(),
+        total_src_bytes=sum(pending_bytes.values()),
     )
 
     ok_count = 0
@@ -550,6 +572,7 @@ def batch_transcode(
 
         batch.file_index += 1
         clip_frames = pending_frames.get(src, 0)
+        clip_bytes = pending_bytes.get(src, 0)
 
         # Keep `.mp4` suffix on temp output so ffmpeg/MP4Box infer the container format.
         tmp_path = out_dir_path / f".tmp.{out_path.name}"
@@ -572,13 +595,17 @@ def batch_transcode(
                 os.replace(tmp_path, out_path)
                 ok_count += 1
                 batch.completed_frames += clip_frames
+                batch.completed_src_bytes += clip_bytes
+                batch.completed_dst_bytes += out_path.stat().st_size
             elif rc == 2 and skip_transcoded:
                 print(f"Skipping already-transcoded: {src}")
                 skipped_count += 1
                 batch.total_frames = max(batch.completed_frames, batch.total_frames - clip_frames)
+                batch.total_src_bytes = max(batch.completed_src_bytes, batch.total_src_bytes - clip_bytes)
             else:
                 failed_files.append(src)
                 batch.total_frames = max(batch.completed_frames, batch.total_frames - clip_frames)
+                batch.total_src_bytes = max(batch.completed_src_bytes, batch.total_src_bytes - clip_bytes)
                 print(f"Warning: {preset_name} failed on {src}", file=sys.stderr)
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -588,6 +615,13 @@ def batch_transcode(
     print(f"Succeeded: {ok_count}")
     print(f"Skipped:   {skipped_count}")
     print(f"Failed:    {len(failed_files)}")
+    if batch.completed_src_bytes > 0:
+        saved = batch.completed_src_bytes - batch.completed_dst_bytes
+        saved_pct = (saved / batch.completed_src_bytes) * 100.0
+        print(
+            f"Saved:     {format_bytes(saved)} "
+            f"({format_bytes(batch.completed_src_bytes)} -> {format_bytes(batch.completed_dst_bytes)}, -{saved_pct:.1f}%)"
+        )
     for f in failed_files:
         print(f"  - {f}", file=sys.stderr)
 

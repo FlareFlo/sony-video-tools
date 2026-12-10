@@ -190,6 +190,30 @@ class SonyVideoTests(unittest.TestCase):
             )
         self.assertIn("[2/3 |  50.0% total | ETA 00:24]", bline)
         self.assertIn("4k120.MP4:  33.3% (240/720 @ 20.0 fps, file ETA 00:24)", bline)
+        self.assertNotIn("saved", bline)
+
+        batch_with_data = pipeline.BatchProgress(
+            file_index=2,
+            file_total=3,
+            completed_frames=240,
+            total_frames=960,
+            start_time=0.0,
+            completed_src_bytes=200_000_000,
+            completed_dst_bytes=40_000_000,
+            total_src_bytes=500_000_000,
+        )
+        with mock.patch("sony_video.pipeline.time.monotonic", return_value=24.0):
+            sline = pipeline.format_progress_line(
+                label="4k120",
+                filename="4k120.MP4",
+                frame=240,
+                file_frames=720,
+                fps=20.0,
+                file_elapsed=12.0,
+                batch=batch_with_data,
+            )
+        self.assertIn("saved 160.0 MB (~400.0 MB est, 80.0%)", sline)
+        self.assertEqual(pipeline.format_bytes(1_500_000_000), "1.50 GB")
 
 
 if __name__ == "__main__":
