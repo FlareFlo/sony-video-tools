@@ -1,6 +1,9 @@
 function sony_batch --description "Batch-run a single-file transcode preset sequentially with resume and atomic temp outputs"
+    argparse 'skip-transcoded' 'allow-transcoded' 'drop-rtmd' 'keep-rtmd' -- $argv
+    or return 1
+
     if test (count $argv) -lt 3
-        echo "Usage: sony_batch <preset> <out_dir> <files...>" >&2
+        echo "Usage: sony_batch [--skip-transcoded] [--allow-transcoded] [--drop-rtmd|--keep-rtmd] <preset> <out_dir> <files...>" >&2
         return 1
     end
 
@@ -17,6 +20,11 @@ function sony_batch --description "Batch-run a single-file transcode preset sequ
     set -lx _SONY_PREFLIGHT_DONE 1
 
     mkdir -p -- "$out_dir"; or return 1
+
+    set -l preset_flags
+    set -q _flag_allow_transcoded; and set -a preset_flags --allow-transcoded
+    set -q _flag_drop_rtmd; and set -a preset_flags --drop-rtmd
+    set -q _flag_keep_rtmd; and set -a preset_flags --keep-rtmd
 
     set -l ok_count 0
     set -l skipped_count 0
@@ -45,9 +53,15 @@ function sony_batch --description "Batch-run a single-file transcode preset sequ
         set -l tmp "$out_dir/.tmp."(path basename -- "$out")
         rm -f -- "$tmp"
 
-        if $preset "$f" "$tmp"
+        $preset $preset_flags "$f" "$tmp"
+        set -l rc $status
+        if test $rc -eq 0
             mv -- "$tmp" "$out"
             set ok_count (math $ok_count + 1)
+        else if test $rc -eq 2; and set -q _flag_skip_transcoded
+            rm -f -- "$tmp"
+            echo "Skipping already-transcoded: $f"
+            set skipped_count (math $skipped_count + 1)
         else
             rm -f -- "$tmp"
             set -a failed_files "$f"
