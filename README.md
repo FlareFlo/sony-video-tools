@@ -1,68 +1,66 @@
 # sony-video-tools
 
-Fish helper functions for Sony camera video processing.
+Archival 10-bit AV1 transcoding CLI for Sony camera MP4s (`ffmpeg` + `MP4Box`), preserving `rtmd` timed telemetry and Sony's file-level `nrtm` `meta` box (`NonRealTimeMeta` XML + `LPIF` lens profile) for Gyroflow and EXIF tools.
 
 ## Dependencies
 
-- `fish`
-- `ffmpeg` (with `libsvtav1`)
+- `python3` (>= 3.10, stdlib only)
+- `ffmpeg` (with `libsvtav1`) & `ffprobe`
 - `MP4Box` (`gpac`)
-- `python3`
+- `gyroflow` (optional, for automated post-transcode IMU verification via `$GYROFLOW_BIN`, `PATH`, or `~/Desktop/Gyroflow/gyroflow`)
 
-## Setup (Fish)
+## Setup
 
-Register the repository's `functions/` directory in your fish `conf.d` so new and edited functions are autoloaded automatically:
+Run directly from the repository with `./sony-video`, or install into your user environment:
 
-```fish
-./install.fish
+```bash
+# Symlink into ~/.local/bin (ensure ~/.local/bin is in PATH)
+mkdir -p ~/.local/bin
+ln -sf "$(pwd)/sony-video" ~/.local/bin/sony-video
+
+# Or install editable via pipx
+pipx install -e .
 ```
 
-To remove it later:
+## Usage
 
-```fish
-./install.fish --uninstall
+### Preflight tool check
+
+```bash
+sony-video preflight
 ```
 
-Alternatively, install via [Fisher](https://github.com/jorgebucaran/fisher):
+### Single-file transcode (`4k60` / `4k120`)
 
-```fish
-fisher install /path/to/sony-video-tools
+- `4k60`: `libsvtav1 -preset 4 -crf 24 -pix_fmt yuv420p10le`, lossless PCM audio (`-map 0:a?`), `bt709` tags, copies `rtmd` + `nrtm`.
+- `4k120`: same pipeline with `-crf 34` for compact 4k120 storage.
+
+```bash
+sony-video transcode 4k60 samples/4k60.MP4
+sony-video transcode 4k60 samples/4k60.MP4 output_av1.mp4
+
+# 4k120 with no IMU + prime lens requires an explicit rtmd choice:
+sony-video transcode 4k120 --drop-rtmd samples/4k120.MP4
+sony-video transcode 4k120 --keep-rtmd samples/4k120.MP4
 ```
 
-## Functions
+### Batch transcode
 
-### `4k60`
+Runs sequentially with resumable skipping and atomic `.tmp.*.mp4` writes:
 
-Transcodes a Sony 4k60 BT.709/S-Cinetone video to 10-bit AV1 (`libsvtav1 -preset 4 -crf 24`) while keeping PCM audio (if present), copying the `rtmd` track via `MP4Box`, preserving the `nrtm` `meta` box, and running post-transcode sanity checks (with optional `gyroflow` CLI verification via `PATH`, `~/Desktop/Gyroflow/gyroflow`, or `$GYROFLOW_BIN`). Defaults to `<input-stem>.av1.mp4` if no output path is given.
-
-```fish
-4k60 samples/4k60.MP4
-# or specify an output path:
-4k60 samples/4k60.MP4 output_av1.mp4
+```bash
+sony-video batch 4k60 ./archive samples/*.MP4
+sony-video batch 4k120 --drop-rtmd --skip-transcoded ./archive folder/*.MP4
 ```
 
-### `4k120`
+### Safety guards
 
-Same pipeline as `4k60`, tuned for higher-bitrate 4k120 footage (`-crf 34`) to keep file sizes compact. When a clip has no IMU data and uses a prime lens, it fails before transcoding and asks you to explicitly pass `--drop-rtmd` (saves `rtmd` space while keeping `nrtm` XML/lens metadata) or `--keep-rtmd`.
+- **BT.709 / S-Cinetone only**: Rejects S-Log3, HLG, or non-BT.709 clips before encoding unless `--allow-non-bt709` is passed.
+- **No accidental re-encoding**: Rejects already-transcoded inputs (`av1` / `Lavf`/`Lavc`) unless `--allow-transcoded` (or `--skip-transcoded` in `batch`) is passed.
+- **Explicit `rtmd` handling on no-IMU primes**: Refuses to silently drop or keep 28+ Mbps `rtmd` on no-IMU prime clips without `--drop-rtmd` or `--keep-rtmd`, and refuses `--drop-rtmd` on clips with IMU data.
 
-```fish
-4k120 --drop-rtmd samples/4k120.MP4
-4k120 --keep-rtmd samples/4k120.MP4
-```
+## Tests
 
-### `sony_batch`
-
-Runs any single-file preset sequentially over multiple clips into an output directory, skipping existing outputs (resumable) and writing via `.tmp.*.mp4` so interrupted/rejected encodes don't leave broken files. Supports `--skip-transcoded`, `--allow-transcoded`, and `--drop-rtmd` / `--keep-rtmd`.
-
-```fish
-sony_batch 4k60 ./archive samples/*.MP4
-sony_batch --skip-transcoded 4k60 ./archive mixed_folder/*.mp4
-```
-
-### `sony_preflight`
-
-Checks that `ffmpeg` (with `libsvtav1`), `ffprobe`, `MP4Box`, `python3`, and optional `gyroflow` are installed and ready.
-
-```fish
-sony_preflight
+```bash
+python3 -m unittest discover -s tests
 ```
