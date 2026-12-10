@@ -129,6 +129,24 @@ def stream_by_type(info: dict, codec_type: str, tag: str | None = None) -> dict 
     return None
 
 
+def video_frame_count(info: dict) -> int:
+    """Return total video frame count from ffprobe info, or 0 if unavailable."""
+    v = stream_by_type(info, "video")
+    if not v:
+        return 0
+    nb = v.get("nb_frames")
+    if nb and str(nb).isdigit():
+        return int(nb)
+    dur = v.get("duration") or info.get("format", {}).get("duration")
+    rate = v.get("avg_frame_rate") or v.get("r_frame_rate") or "0/1"
+    try:
+        num, den = rate.split("/")
+        fps = float(num) / float(den) if float(den) else 0.0
+        return max(0, round(float(dur) * fps)) if dur and fps else 0
+    except (ValueError, ZeroDivisionError):
+        return 0
+
+
 def is_already_transcoded(info: dict, video_stream: dict) -> str | None:
     """Return a reason string if input looks already transcoded, else None."""
     codec = video_stream.get("codec_name", "")

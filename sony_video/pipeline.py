@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from sony_video.mp4 import (
     find_nrtm_meta,
     probe_media,
     stream_by_type,
+    video_frame_count,
 )
 
 
@@ -32,10 +34,148 @@ class TranscodePreset:
     expected_codec: str = "av1"
 
 
+@dataclass
+class BatchProgress:
+    """Mutable progress state shared across files in a batch run."""
+
+    file_index: int
+    file_total: int
+    completed_frames: int
+    total_frames: int
+    start_time: float
+
+
 PRESETS: dict[str, TranscodePreset] = {
     "4k60": TranscodePreset(name="4k60", crf=24, svt_preset=4),
     "4k120": TranscodePreset(name="4k120", crf=34, svt_preset=4),
 }
+
+
+def format_duration(seconds: float | None) -> str:
+    """Format seconds as MM:SS or H:MM:SS for progress ETA."""
+    if seconds is None or seconds < 0:
+        return "--:--"
+    total = int(round(seconds))
+    mins, secs = divmod(total, 60)
+    hours, mins = divmod(mins, 60)
+    if hours:
+        return f"{hours}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def format_progress_line(
+    *,
+    label: str,
+    filename: str,
+    frame: int,
+    file_frames: int,
+    fps: float,
+    file_elapsed: float,
+    batch: BatchProgress | None = None,
+) -> str:
+    """Build a single-line human-readable progress & ETA string."""
+    eff_fps = fps if fps > 0 else (frame / file_elapsed if file_elapsed > 0.5 and frame > 0 else 0.0)
+    file_pct = min(100.0, (frame / file_frames) * 100.0) if file_frames > 0 else 0.0
+    file_eta = (file_frames - frame) / eff_fps if (file_frames > frame and eff_fps > 0) else None
+    fps_str = f"{eff_fps:.1f} fps" if eff_fps > 0 else "-- fps"
+    frames_str = f"{frame}/{file_frames}" if file_frames > 0 else f"{frame}"
+
+    if batch is not None:
+        batch_done = batch.completed_frames + frame
+        batch_elapsed = time.monotonic() - batch.start_time
+        batch_pct = min(100.0, (batch_done / batch.total_frames) * 100.0) if batch.total_frames > 0 else 0.0
+        batch_fps = (batch_done / batch_elapsed) if (batch_elapsed > 0.5 and batch_done > 0) else eff_fps
+        batch_eta = (
+            (batch.total_frames - batch_done) / batch_fps
+            if (batch.total_frames > batch_done and batch_fps > 0)
+            else None
+        )
+        return (
+            f"[{batch.file_index}/{batch.file_total} | {batch_pct:5.1f}% total | "
+            f"ETA {format_duration(batch_eta)}] "
+            f"{filename}: {file_pct:5.1f}% ({frames_str} @ {fps_str}, file ETA {format_duration(file_eta)})"
+        )
+
+    return f"[{label}] {filename}: {file_pct:5.1f}% ({frames_str} @ {fps_str}, ETA {format_duration(file_eta)})"
+
+
+def run_ffmpeg_with_progress(
+    ffmpeg_cmd: list[str],
+    *,
+    file_frames: int,
+    label: str,
+    filename: str,
+    batch: BatchProgress | None = None,
+) -> int:
+    """Run ffmpeg with `-progress pipe:1`, rendering live percentage and ETA."""
+    env = os.environ.copy()
+    env.setdefault("SVT_LOG", "1")
+    is_tty = sys.stdout.isatty()
+    start = time.monotonic()
+    last_print = 0.0
+
+    proc = subprocess.Popen(
+        ffmpeg_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        bufsize=1,
+    )
+    frame = 0
+    fps = 0.0
+    printed_any = False
+
+    def emit(force: bool = False) -> None:
+        nonlocal last_print, printed_any
+        now = time.monotonic()
+        if not force and not is_tty and (now - last_print) < 2.0:
+            return
+        line = format_progress_line(
+            label=label,
+            filename=filename,
+            frame=frame,
+            file_frames=file_frames,
+            fps=fps,
+            file_elapsed=now - start,
+            batch=batch,
+        )
+        if is_tty:
+            print(f"\r{line}\x1b[K", end="", flush=True)
+        else:
+            print(line, flush=True)
+        last_print = now
+        printed_any = True
+
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            key, sep, val = raw_line.strip().partition("=")
+            if not sep:
+                continue
+            if key == "frame" and val.isdigit():
+                frame = int(val)
+            elif key == "fps":
+                try:
+                    fps = float(val)
+                except ValueError:
+                    pass
+            elif key == "progress":
+                emit(force=(val == "end"))
+        rc = proc.wait()
+        stderr_out = proc.stderr.read() if proc.stderr else ""
+    except KeyboardInterrupt:
+        proc.terminate()
+        proc.wait()
+        if is_tty and printed_any:
+            print(flush=True)
+        raise
+
+    if is_tty and printed_any:
+        print(flush=True)
+    if rc != 0 and stderr_out:
+        print(stderr_out, file=sys.stderr, end="" if stderr_out.endswith("\n") else "\n")
+    return rc
 
 
 def find_gyroflow() -> str | None:
@@ -95,8 +235,7 @@ def check_tools(quiet: bool = False) -> tuple[bool, str | None]:
 
 def default_output_path(src: str) -> str:
     """Return `<input-stem>.av1.mp4` next to src."""
-    p = Path(src)
-    return str(p.with_suffix(".av1.mp4"))
+    return str(Path(src).with_suffix(".av1.mp4"))
 
 
 def run_gyroflow_check(gyroflow_bin: str, dst: str) -> tuple[str, list[dict] | None]:
@@ -221,6 +360,7 @@ def transcode_file(
     overwrite: bool = False,
     gyroflow_bin: str | None = None,
     tools_checked: bool = False,
+    batch_progress: BatchProgress | None = None,
 ) -> int:
     """Transcode a single Sony MP4 using the given preset; return exit code."""
     preset = PRESETS[preset_name]
@@ -256,7 +396,18 @@ def transcode_file(
         print(f"Error: {exc}", file=sys.stderr)
         return exc.exit_code
 
-    ffmpeg_cmd = ["ffmpeg"]
+    if os.path.exists(out_path) and not overwrite:
+        print(f"Error: output already exists: {out_path} (pass -y/--overwrite to replace)", file=sys.stderr)
+        return 1
+
+    ffmpeg_cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-nostats",
+        "-progress",
+        "pipe:1",
+    ]
     if overwrite:
         ffmpeg_cmd.append("-y")
     # `-map 0:a?` copies PCM audio when present while safely skipping missing audio (e.g. S&Q clips).
@@ -291,7 +442,17 @@ def transcode_file(
             out_path,
         ]
     )
-    if subprocess.run(ffmpeg_cmd).returncode != 0:
+    src_frames = video_frame_count(analysis.info)
+    if (
+        run_ffmpeg_with_progress(
+            ffmpeg_cmd,
+            file_frames=src_frames,
+            label=preset.name,
+            filename=os.path.basename(src),
+            batch=batch_progress,
+        )
+        != 0
+    ):
         return 1
 
     if analysis.rtmd_action == "keep":
@@ -305,7 +466,10 @@ def transcode_file(
             f"{src}#{analysis.rtmd_track_id}",
             out_path,
         ]
-        if subprocess.run(mp4box_cmd).returncode != 0:
+        proc = subprocess.run(mp4box_cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            if proc.stderr:
+                print(proc.stderr, file=sys.stderr, end="")
             return 1
     elif analysis.rtmd_action == "none":
         print(f"Warning: no rtmd metadata stream found in {src}", file=sys.stderr)
@@ -313,6 +477,13 @@ def transcode_file(
     copy_nrtm(src, out_path)
 
     return 0 if verify_output(src, out_path, analysis, preset, gyroflow_bin) else 1
+
+
+def _resolve_batch_output(src_path: Path, out_dir_path: Path, preset_name: str) -> Path:
+    out_path = out_dir_path / src_path.with_suffix(".mp4").name
+    if src_path.resolve() == out_path.resolve():
+        out_path = out_dir_path / src_path.with_suffix(f".{preset_name}.mp4").name
+    return out_path
 
 
 def batch_transcode(
@@ -326,7 +497,7 @@ def batch_transcode(
     drop_rtmd: bool = False,
     keep_rtmd: bool = False,
 ) -> int:
-    """Run a preset sequentially over files with resumable atomic temp outputs."""
+    """Run a preset sequentially over files with resumable atomic temp outputs and total ETA."""
     ok, gyroflow_bin = check_tools(quiet=True)
     if not ok:
         return 1
@@ -337,6 +508,28 @@ def batch_transcode(
 
     out_dir_path = Path(out_dir)
     out_dir_path.mkdir(parents=True, exist_ok=True)
+
+    # Pre-scan pending clips so total batch % and ETA reflect all queued frames.
+    pending_frames: dict[str, int] = {}
+    for src in files:
+        src_path = Path(src)
+        if not src_path.is_file():
+            continue
+        out_path = _resolve_batch_output(src_path, out_dir_path, preset_name)
+        if out_path.is_file():
+            continue
+        try:
+            pending_frames[src] = video_frame_count(probe_media(src))
+        except Exception:
+            pending_frames[src] = 0
+
+    batch = BatchProgress(
+        file_index=0,
+        file_total=len(pending_frames),
+        completed_frames=0,
+        total_frames=sum(pending_frames.values()),
+        start_time=time.monotonic(),
+    )
 
     ok_count = 0
     skipped_count = 0
@@ -349,14 +542,14 @@ def batch_transcode(
             skipped_count += 1
             continue
 
-        out_path = out_dir_path / src_path.with_suffix(".mp4").name
-        if src_path.resolve() == out_path.resolve():
-            out_path = out_dir_path / src_path.with_suffix(f".{preset_name}.mp4").name
-
+        out_path = _resolve_batch_output(src_path, out_dir_path, preset_name)
         if out_path.is_file():
             print(f"Skipping existing: {out_path}")
             skipped_count += 1
             continue
+
+        batch.file_index += 1
+        clip_frames = pending_frames.get(src, 0)
 
         # Keep `.mp4` suffix on temp output so ffmpeg/MP4Box infer the container format.
         tmp_path = out_dir_path / f".tmp.{out_path.name}"
@@ -373,20 +566,25 @@ def batch_transcode(
                 keep_rtmd=keep_rtmd,
                 gyroflow_bin=gyroflow_bin,
                 tools_checked=True,
+                batch_progress=batch,
             )
             if rc == 0:
                 os.replace(tmp_path, out_path)
                 ok_count += 1
+                batch.completed_frames += clip_frames
             elif rc == 2 and skip_transcoded:
                 print(f"Skipping already-transcoded: {src}")
                 skipped_count += 1
+                batch.total_frames = max(batch.completed_frames, batch.total_frames - clip_frames)
             else:
                 failed_files.append(src)
+                batch.total_frames = max(batch.completed_frames, batch.total_frames - clip_frames)
                 print(f"Warning: {preset_name} failed on {src}", file=sys.stderr)
         finally:
             tmp_path.unlink(missing_ok=True)
 
-    print(f"\n=== batch ({preset_name}) summary ===")
+    elapsed = format_duration(time.monotonic() - batch.start_time)
+    print(f"\n=== batch ({preset_name}) summary ({elapsed}) ===")
     print(f"Succeeded: {ok_count}")
     print(f"Skipped:   {skipped_count}")
     print(f"Failed:    {len(failed_files)}")

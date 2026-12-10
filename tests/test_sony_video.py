@@ -157,6 +157,40 @@ class SonyVideoTests(unittest.TestCase):
         self.assertTrue(args.drop_rtmd)
         self.assertEqual(pipeline.default_output_path("samples/4k60.MP4"), "samples/4k60.av1.mp4")
 
+    def test_progress_and_duration_formatting(self):
+        self.assertEqual(pipeline.format_duration(None), "--:--")
+        self.assertEqual(pipeline.format_duration(65.4), "01:05")
+        self.assertEqual(pipeline.format_duration(3661), "1:01:01")
+        self.assertEqual(mp4.video_frame_count({"streams": [{"codec_type": "video", "nb_frames": "720"}]}), 720)
+        line = pipeline.format_progress_line(
+            label="4k60",
+            filename="4k60.MP4",
+            frame=120,
+            file_frames=240,
+            fps=12.0,
+            file_elapsed=10.0,
+        )
+        self.assertIn("[4k60] 4k60.MP4:  50.0% (120/240 @ 12.0 fps, ETA 00:10)", line)
+        batch = pipeline.BatchProgress(
+            file_index=2,
+            file_total=3,
+            completed_frames=240,
+            total_frames=960,
+            start_time=0.0,
+        )
+        with mock.patch("sony_video.pipeline.time.monotonic", return_value=24.0):
+            bline = pipeline.format_progress_line(
+                label="4k120",
+                filename="4k120.MP4",
+                frame=240,
+                file_frames=720,
+                fps=20.0,
+                file_elapsed=12.0,
+                batch=batch,
+            )
+        self.assertIn("[2/3 |  50.0% total | ETA 00:24]", bline)
+        self.assertIn("4k120.MP4:  33.3% (240/720 @ 20.0 fps, file ETA 00:24)", bline)
+
 
 if __name__ == "__main__":
     unittest.main()
